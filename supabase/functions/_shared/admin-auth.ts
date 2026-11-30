@@ -7,7 +7,7 @@
 //   if (!auth.verified) return json({ error: auth.error }, auth.status);
 //   // use auth.email (verified) and auth.role for downstream logic
 
-import { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
+import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
 
 export interface AdminAuthResult {
   verified: boolean;
@@ -46,100 +46,70 @@ export async function verifyAdminAuth(
     status,
   });
 
-  // ── Primary: JWT verification ──
+  // ── JWT verification (REQUIRED — no body-email fallback as of Build 28) ──
   const authHeader = req.headers.get('authorization') || '';
-  if (authHeader.startsWith('Bearer ')) {
-    const token = authHeader.slice(7);
-    try {
-      const { data: { user }, error: authError } = await supabase.auth.getUser(token);
-      if (authError || !user || !user.email) {
-        // JWT is invalid — fall through to apikey fallback if bodyEmail is present
-        // (admin panel sends anon key as Bearer token, not a real JWT)
-        if (!bodyEmail) {
-          return fail('Invalid or expired authentication token', 401);
-        }
-        // else: fall through to fallback path below
-      } else {
-        const verifiedEmail = user.email.toLowerCase().trim();
+  if (!authHeader.startsWith('Bearer ')) {
+    return fail('Authentication required (Bearer token missing)', 401);
+  }
+  const token = authHeader.slice(7);
 
-        // Check admin_staff (primary admin table)
-        const { data: staff } = await supabase
-          .from('admin_staff')
-          .select('id, rol')
-          .eq('activo', true)
-          .ilike('email', verifiedEmail)
-          .limit(1);
-
-        if (staff && staff.length > 0) {
-          return {
-            verified: true,
-            email: verifiedEmail,
-            role: staff[0].rol || 'master',
-          };
-        }
-
-        // Legacy fallback: admin_students table (no role column, default to master)
-        const { data: legacy } = await supabase
-          .from('admin_students')
-          .select('id')
-          .eq('email', verifiedEmail)
-          .limit(1);
-
-        if (legacy && legacy.length > 0) {
-          return fail('Admin account found in legacy table only. Please contact the system administrator to migrate your admin access.', 403);
-        }
-
-        return fail('Not an active admin', 403);
-      }
-    } catch (e) {
-      console.error('[admin-auth] JWT verification error:', e);
-      // Fall through to apikey fallback if bodyEmail is present
-      if (!bodyEmail) {
-        return fail('Authentication verification failed', 401);
-      }
+  // Reject if the Bearer is just the anon key (used to be allowed via fallback).
+  // A real user JWT will have user.email; the anon key won't.
+  let user: any = null;
+  try {
+    const { data, error } = await supabase.auth.getUser(token);
+    if (error || !data?.user) {
+      return fail('Invalid or expired authentication token', 401);
     }
+    user = data.user;
+  } catch (e) {
+    console.error('[admin-auth] JWT verification error:', e);
+    return fail('Authentication verification failed', 401);
   }
 
-  // ── Fallback: body admin_email + apikey header (backward compat) ──
-  // This path is less secure but allows existing clients to keep working
-  // while they are updated to send the Authorization header.
-  if (bodyEmail) {
-    // The Supabase API gateway already validated the apikey for routing.
-    // The real security check is the admin_staff lookup below.
-
-    const emailLower = bodyEmail.toLowerCase().trim();
-
-    // Check admin_staff
-    const { data: staff } = await supabase
-      .from('admin_staff')
-      .select('id, rol')
-      .eq('activo', true)
-      .ilike('email', emailLower)
-      .limit(1);
-
-    if (staff && staff.length > 0) {
-      console.warn('[admin-auth] Fallback (body email) auth used by:', emailLower, '— migrate to JWT');
-      return {
-        verified: true,
-        email: emailLower,
-        role: staff[0].rol || 'master',
-      };
-    }
-
-    // Legacy admin_students — DO NOT grant master role by default
-    const { data: legacy } = await supabase
-      .from('admin_students')
-      .select('id')
-      .eq('email', emailLower)
-      .limit(1);
-
-    if (legacy && legacy.length > 0) {
-      console.warn('[admin-auth] Fallback auth via legacy admin_students by:', emailLower, '— migrate to admin_staff');
-      return fail('Admin account found in legacy table only. Please contact the system administrator to migrate your admin access.', 403);
-    }
-
-    return fail('Unauthorized — not an active admin', 403);
+  if (!user.email) {
+    return fail('User email missing from JWT', 401);
   }
 
-  return fail('Authentication required', 401);
+  const verifiedEmail = user.email.toLowerCase().trim();
+
+  // Sanity check: bodyEmail (if provided) must match the JWT email — prevents
+  // a logged-in user from acting on behalf of someone else by sending an admin
+  // email in the body. Also catches client bugs where the wrong email is sent.
+  if (bodyEmail && bodyEmail.toLowerCase().trim() !== verifiedEmail) {
+    console.warn(`[admin-auth] body admin_email=${bodyEmail} does not match JWT email=${verifiedEmail}`);
+    return fail('Admin email mismatch with authenticated user', 403);
+  }
+
+  // Check admin_staff (primary admin table)
+  const { data: staff } = await supabase
+    .from('admin_staff')
+    .select('id, rol')
+    .eq('activo', true)
+    .ilike('email', verifiedEmail)
+    .limit(1);
+
+  if (staff && staff.length > 0) {
+    return {
+      verified: true,
+      email: verifiedEmail,
+      role: staff[0].rol || 'master',
+    };
+  }
+
+  // Legacy admin_students — explicitly NOT granted access; force migration
+  const { data: legacy } = await supabase
+    .from('admin_students')
+    // 🔴 ARREGLADO 2026-08-16 — `admin_students` no tiene `id` (solo email, role, created_at).
+    // El select daba 400, `legacy` quedaba null y este aviso ("migra a admin_staff") NUNCA salía:
+    // el admin legacy recibía un error genérico sin saber por qué. No era hueco de seguridad
+    // —esta rama solo NIEGA— pero sí escondía el motivo real del rechazo.
+    .select('email')
+    .eq('email', verifiedEmail)
+    .limit(1);
+  if (legacy && legacy.length > 0) {
+    return fail('Admin account in legacy table only. Migrate to admin_staff to regain access.', 403);
+  }
+
+  return fail('Not an active admin', 403);
 }
