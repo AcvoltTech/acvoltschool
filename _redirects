@@ -3,3 +3,6 @@
 
 # All /verify/* paths should load the verify.html page
 /verify/*    /verify.html    200
+
+# 6-dic-2026: marketing.html se quitó (sin estilos y con precios viejos «VIP $299»)
+/marketing.html    /    301
