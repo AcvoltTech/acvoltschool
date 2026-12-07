@@ -6,3 +6,7 @@
 
 # 6-dic-2026: marketing.html se quitó (sin estilos y con precios viejos «VIP $299»)
 /marketing.html    /    301
+
+# 7-dic-2026: las páginas de borrado de cuenta/datos viven en maestrohvacr.com (aquí caían en la SPA)
+/data-deletion.html       https://maestrohvacr.com/data-deletion.html       301
+/account-deletion.html    https://maestrohvacr.com/account-deletion.html    301

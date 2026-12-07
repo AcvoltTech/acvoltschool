@@ -399,9 +399,16 @@
     return p.length >= 2 ? (p[0][0] + p[p.length - 1][0]).toUpperCase() : name.substring(0, 2).toUpperCase();
   }
 
+  // 7-dic-2026 · Guardián: leaderboard_top no se puede leer sin sesión (protege correos):
+  // pedirlo como invitado daba 401 en cada visita a la entrada. Solo se pide con sesión.
+  function _haySesion() {
+    if (window.currentUser) return true;
+    try { return localStorage.getItem('tecnico_authenticated') === 'true'; } catch (e) { return false; }
+  }
+
   function renderTop3Banner(containerId) {
     var container = document.getElementById(containerId);
-    if (!container || !window.supabaseClient) return;
+    if (!container || !window.supabaseClient || !_haySesion()) return;
     container.innerHTML = '';
     window.supabaseClient.from('leaderboard_top')
       .select('*').limit(10)
@@ -499,7 +506,7 @@
 
   function renderFullLeaderboard(containerId) {
     var container = document.getElementById(containerId);
-    if (!container || !window.supabaseClient) return;
+    if (!container || !window.supabaseClient || !_haySesion()) return;
     container.innerHTML = '<div style="text-align:center;padding:40px 20px;color:rgba(148,163,184,0.7);font-size:14px;">Cargando leaderboard...</div>';
     var email = _userEmail || localStorage.getItem('tecnico_email');
 
