@@ -35,45 +35,34 @@
       return await hashPasswordLegacy(password);
     }
     
-    // Override admin login to use hashed passwords
-    var _originalAdminLogin = (typeof handleAdminLogin === 'function') ? handleAdminLogin : null;
-    
-    async function handleAdminLoginSecure(email, password) {
-      if (!supabaseClient) { alert(_t('adm_hp_no_connection')); return false; }
-      var lowerEmail = email.toLowerCase();
-
-      // 1. Try PBKDF2 hash first (new format)
-      var pbkdf2Hash = 'pbkdf2:' + await hashPasswordPBKDF2(password, 'acvolt_' + lowerEmail);
-      var { data: adminRows } = await supabaseClient.rpc('admin_login_by_email', {
-        p_email: lowerEmail,
-        p_password_hash: pbkdf2Hash
+    // 8-dic-2026 · TODO el login del personal lo hace admin-session del lado del servidor: revisa la contraseña
+    // (PBKDF2 o el hash viejo, que ahí mismo se pasa al nuevo), exige cuenta activa, pone last_login y abre la sesión
+    // real de Supabase. El navegador ya NO llama admin_login / admin_login_by_email / admin_email_by_username /
+    // migrate_admin_password / update_admin_last_login (se cerraron a anon: con migrate_admin_password cualquiera
+    // podía cambiar el hash de un admin). Acepta correo o usuario.
+    async function handleAdminLoginSecure(usuario, password) {
+      var _sbUrl = (window.SUPABASE_URL || 'https://htklsowiyjwsjnacnvnr.supabase.co');
+      var _k = (typeof SUPABASE_KEY !== 'undefined' ? SUPABASE_KEY : (window.SUPABASE_KEY || ''));
+      var _r = await fetch(_sbUrl + '/functions/v1/admin-session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'apikey': _k, 'Authorization': 'Bearer ' + _k },
+        body: JSON.stringify({ usuario: String(usuario || '').trim().toLowerCase(), clave: password })
       });
-      var admin = adminRows && adminRows.length > 0 ? adminRows[0] : null;
-      if (admin) return admin;
-
-      // 2. Try legacy SHA-256 hash (migration path)
-      var legacyHash = await hashPasswordLegacy(password);
-      var { data: legacyRows } = await supabaseClient.rpc('admin_login_by_email', {
-        p_email: lowerEmail,
-        p_password_hash: legacyHash
-      });
-      var legacyAdmin = legacyRows && legacyRows.length > 0 ? legacyRows[0] : null;
-      if (legacyAdmin) {
-        // Auto-migrate from SHA-256 to PBKDF2
-        try {
-          await supabaseClient.rpc('migrate_admin_password', {
-            p_staff_id: legacyAdmin.id,
-            p_password_hash: pbkdf2Hash,
-            p_clear_plain: true
-          });
-          console.log('[Security] Migrated to PBKDF2 for admin user');
-        } catch(e) { console.log('[Hash] PBKDF2 migration error'); }
-        return legacyAdmin;
+      var _j = {}; try { _j = await _r.json(); } catch (e) {}
+      if (!_r.ok || !_j || !_j.staff) {
+        console.log('[Security] Admin login failed:', _r.status, _j && _j.error);
+        return null;
       }
-
-      // Both PBKDF2 and legacy SHA-256 failed — password is wrong or account needs reset
-      console.log('[Security] Admin login failed for:', lowerEmail);
-      return null;
+      if (_j.ok && _j.access_token && window.supabaseClient && window.supabaseClient.auth) {
+        try {
+          await window.supabaseClient.auth.setSession({ access_token: _j.access_token, refresh_token: _j.refresh_token });
+          console.log('[admin] sesión de Supabase abierta');
+        } catch (e) { console.warn('[admin] setSession falló:', e && e.message); }
+      } else {
+        // La contraseña sí era buena; sin sesión de Supabase el panel sigue en modo viejo (nunca deja a Mario fuera).
+        console.warn('[admin] sin sesión de Supabase:', _j.error);
+      }
+      return _j.staff;
     }
 
     // Form handler for admin login screen
@@ -87,53 +76,9 @@
       var staff = null;
       if (typeof supabaseClient !== 'undefined' && supabaseClient) {
         try {
-          // Prefer secure login (PBKDF2 → SHA-256 legacy)
-          if (typeof handleAdminLoginSecure === 'function') {
-            staff = await handleAdminLoginSecure(user, pass);
-          }
-          // Fallback: legacy admin_login RPC by username
-          if (!staff && typeof hashPassword === 'function') {
-            var hashedPwd = await hashPassword(pass);
-            var { data: staffRows } = await supabaseClient.rpc('admin_login', {
-              p_username: user,
-              p_password_hash: hashedPwd
-            });
-            staff = staffRows && staffRows.length > 0 ? staffRows[0] : null;
-          }
+          staff = await handleAdminLoginSecure(user, pass);
           if (staff) {
             var staffEmail = staff.email || localStorage.getItem('tecnico_email') || '';
-            // 🔑 SESIÓN DE SUPABASE DE VERDAD (Mario 2026-08-08).
-            // Hasta hoy el admin quedaba validado SOLO en localStorage: para la base seguía
-            // siendo un anónimo. De ahí salían cuatro cosas rotas a la vez —
-            // `users-data` daba 401 y el roster de técnicos aparecía VACÍO; `memberships`
-            // tenía que quedarse abierta a `anon`; el candado de admin rebotaba al staff; y
-            // toda verificación acababa siendo "confía en el correo del body".
-            // `admin-session` revalida el MISMO hash del lado servidor y emite la sesión.
-            // Si algo falla, el login sigue como antes: nunca deja a Mario fuera de su panel.
-            try {
-              var _pw = document.getElementById('adminLoginPassword');
-              var _hash = (typeof hashPasswordPBKDF2 === 'function' && _pw)
-                ? 'pbkdf2:' + (await hashPasswordPBKDF2(_pw.value, 'acvolt_' + String(staffEmail).toLowerCase()))
-                : null;
-              if (_hash && staffEmail) {
-                var _sbUrl = (window.SUPABASE_URL || 'https://htklsowiyjwsjnacnvnr.supabase.co');
-                var _k = (typeof SUPABASE_KEY !== 'undefined' ? SUPABASE_KEY : (window.SUPABASE_KEY || ''));
-                var _r = await fetch(_sbUrl + '/functions/v1/admin-session', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json', 'apikey': _k, 'Authorization': 'Bearer ' + _k },
-                  body: JSON.stringify({ email: staffEmail, password_hash: _hash })
-                });
-                var _j = await _r.json();
-                if (_j && _j.ok && _j.access_token && window.supabaseClient) {
-                  await window.supabaseClient.auth.setSession({
-                    access_token: _j.access_token, refresh_token: _j.refresh_token
-                  });
-                  console.log('[admin] sesión de Supabase abierta — el CRM ya puede leer users/memberships');
-                } else {
-                  console.warn('[admin] sin sesión de Supabase (el CRM sigue en modo viejo):', _j && _j.error);
-                }
-              }
-            } catch (_e) { console.warn('[admin] admin-session falló:', _e && _e.message); }
             // Store admin session in BOTH localStorage (persists, survives iOS Safari) AND
             // sessionStorage (many legacy readers still use it). Mario 2026-06-05.
             var _adminSess = {
@@ -149,8 +94,6 @@
             }
             window._adminSession = { email: staffEmail, role: staff.rol || 'master', name: staff.nombre || user, id: staff.id };
             if (staffEmail) localStorage.setItem('tecnico_email', staffEmail);
-            // Update last login
-            try { await supabaseClient.rpc('update_admin_last_login', { p_staff_id: staff.id }); } catch(e) {}
             errorDiv.classList.remove('show');
             if (typeof showScreen === 'function') showScreen('adminDashboardScreen');
             return false;
