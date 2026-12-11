@@ -35,7 +35,7 @@
   }
 
   // ── Lista de lecciones: candados 🔒 y palomitas ✓ ──
-  async function detalle(course) {
+  async function detalleBase(course) {
     if (!sb() || !course) return;
     var r = await sb().rpc('acvolt_estado_curso', { p_course_id: course.id });
     if (r.error || !Array.isArray(r.data) || !r.data.length) return;          // sin datos: no se toca nada
@@ -317,7 +317,7 @@
   }
 
   // Al volver a la lista del curso: se detiene el video y se guarda la posición.
-  var detalleOriginal = detalle;
-  detalle = function (course) { soltarJugador(); leccionActiva = null; marcarUrl(null); return detalleOriginal(course); };
+  // Guardián 11-dic-2026: antes se reasignaba la función `detalle` (regla no-func-assign de lint:errors). Mismo comportamiento.
+  var detalle = function (course) { soltarJugador(); leccionActiva = null; marcarUrl(null); return detalleBase(course); };
   window.AcvQuizLeccion = { detalle: detalle, leccion: leccion, certificado: certificado };
 })();
